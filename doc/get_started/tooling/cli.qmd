@@ -251,10 +251,15 @@ Each format offers additional settings:
 | `pdf` | `links` | Turn markdown links into PDF link annotations | `true` |
 | `hep` | `lossy` | Allow writing a plot the format cannot fully express | `false` |
 | `hep` | `embed-fonts` | Embed the fonts the plot uses | `false` |
+| `html` | `css_mode` | `inline` writes declarations in each cell's `style`; `class` emits `ggsql_*` classes and a `<style>` block | `inline` |
+| `html` | `interactive` | `true` adds client-side sorting, filtering and pagination to plain data tables | `false` |
+| `html` | `page_size` | Rows per page when `interactive`: `20`, `50` or `100` | `20` |
 
 `jpeg` has no alpha channel, so it refuses `background=transparent` rather than quietly compositing onto black. `svg`'s `id-prefix` matters when two SVGs are inlined in one page: without it, both define the same gradient ids and each resolves to the other's.
 
 `webp` is lossless, with no rate control to set, so it takes the canvas settings and nothing else. The Vega-Lite writer takes no options at all: its output is resolution-independent, so size, resolution and background belong to whatever renders the spec. Passing an option a writer doesn't understand or can't honour is an error rather than a setting quietly ignored. Such a misunderstanding is reported before the query runs rather than after.
+
+Interactive HTML tables add a filter box, clickable column headers for sorting and page controls; the controller script is inlined, so the table keeps working as a standalone file. Only plain data tables get these controls — layouts with spanners, `SUMMARISE` rows or `FACET` groups are rendered as static tables.
 
 When a plot asks for a graphic a format cannot express, `ggsql` says so on `stderr` and still writes the file. This is a defect in the file you produced, so the defect is reported whether or not `--verbose` is set, and it stays out of a piped `svg`.
 

@@ -151,7 +151,7 @@ pub const WRITERS: &[WriterInfo] = &[
         feature: "html",
         label: "HTML table",
         blurb: "HTML <table> — the only writer that renders a TABULATE query",
-        options: "css_mode",
+        options: "css_mode, interactive, page_size",
         compiled: cfg!(feature = "html"),
         check: check_html,
         render: render_html,

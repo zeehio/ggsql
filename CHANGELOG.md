@@ -2,6 +2,11 @@
 
 ### Added
 
+- The `html` table writer accepts `interactive=true` and `page_size=20|50|100`
+  writer options. Interactive tables gain client-side column sorting, a
+  full-table row filter and pagination; the controller asset is also exposed as
+  `ggsql::writer::TABLE_CONTROLLER_JS` for hosts that serve it externally.
+  Spanners, summary rows and facet groups keep the static table markup.
 - New connection backends riding existing dialects (#570): the PostgreSQL
   wire family (`aurora://`, `timescaledb://`, `greenplum://`,
   `cockroachdb://`, `yugabytedb://`, `questdb://`), the MySQL wire family

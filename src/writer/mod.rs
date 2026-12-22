@@ -98,7 +98,7 @@ pub use hephaestus::{TiffCompression, TiffWriter};
 #[cfg(feature = "html")]
 pub mod html;
 #[cfg(feature = "html")]
-pub use html::HtmlWriter;
+pub use html::{HtmlWriter, TABLE_CONTROLLER_JS};
 /// Trait for visualization output writers
 ///
 /// Writers take a Plot and data sources and produce formatted output

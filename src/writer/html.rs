@@ -32,10 +32,29 @@ use crate::{
     TableLayout, TableRow,
 };
 
+/// The client-side controller that adds sorting, filtering and pagination to
+/// tables marked with `data-ggsql-interactive="true"`. Exposed so hosts can
+/// serve it as an external asset instead of inlining it via the `interactive`
+/// writer option.
+pub const TABLE_CONTROLLER_JS: &str = include_str!("html_table_controller.js");
+
 /// Renders a resolved table as a bare HTML `<table>`. Does not support plots.
-#[derive(Debug, Default)]
+///
+/// Options (via [`HtmlWriter::from_options`]):
+///
+/// | Option | Value | Default |
+/// | --- | --- | --- |
+/// | `css_mode` | `inline` or `class` | `inline` |
+/// | `interactive` | `true` adds client-side sorting, filtering and pagination | `false` |
+/// | `page_size` | `20`, `50` or `100` rows per page (with `interactive`) | `20` |
+///
+/// Interactive controls are only applied to plain data tables (no spanners,
+/// summaries or facet groups); other layouts keep the static table markup.
+#[derive(Debug, Clone)]
 pub struct HtmlWriter {
     css_mode: CssMode,
+    interactive: bool,
+    page_size: usize,
 }
 
 /// How cell styling is expressed in the output HTML — the two gt
@@ -51,8 +70,18 @@ enum CssMode {
     Class,
 }
 
+impl Default for HtmlWriter {
+    fn default() -> Self {
+        Self {
+            css_mode: CssMode::Inline,
+            interactive: false,
+            page_size: 20,
+        }
+    }
+}
+
 impl HtmlWriter {
-    /// Create a new HtmlWriter (inline mode; see `css_mode`).
+    /// Create a new HtmlWriter (inline mode, static table; see `css_mode`).
     pub fn new() -> Self {
         Self::default()
     }
@@ -61,16 +90,27 @@ impl HtmlWriter {
 impl Writer for HtmlWriter {
     type Output = String;
 
-    /// Takes one option: `css_mode` — `inline` (default) renders declarations
-    /// into each element's `style` attribute; `class` renders `ggsql_*`
-    /// classes backed by a `<style>` block.
+    /// Options: `css_mode` (`inline` folds declarations into each element's
+    /// `style` attribute; `class` emits `ggsql_*` classes backed by a `<style>`
+    /// block), `interactive` (`true` adds client-side sorting, filtering and
+    /// pagination plus the controller script) and `page_size` (`20`, `50` or
+    /// `100`, default `20`).
     fn from_options(options: &WriterOptions) -> Result<Self> {
-        options.reject_unknown(&["css_mode"])?;
+        options.reject_unknown(&["css_mode", "interactive", "page_size"])?;
         let css_mode = match options.one_of("css_mode", &["inline", "class"])? {
             Some("class") => CssMode::Class,
             _ => CssMode::Inline,
         };
-        Ok(Self { css_mode })
+        let interactive = options.boolean("interactive")?.unwrap_or(false);
+        let page_size = options
+            .one_of("page_size", &["20", "50", "100"])?
+            .map(|value| value.parse::<usize>().unwrap_or(20))
+            .unwrap_or(20);
+        Ok(Self {
+            css_mode,
+            interactive,
+            page_size,
+        })
     }
 
     fn write_plot(&self, _spec: &Plot, _data: &HashMap<String, DataFrame>) -> Result<String> {
@@ -110,7 +150,14 @@ impl Writer for HtmlWriter {
         if self.css_mode == CssMode::Class {
             html.push_str(&render_style_block());
         }
-        let table_attrs = styling_attr(&[TableClass::Table], self.css_mode);
+        let interactive = self.interactive && supports_interactive_table(layout);
+        let mut table_attrs = styling_attr(&[TableClass::Table], self.css_mode);
+        if interactive {
+            table_attrs.push_str(&format!(
+                " data-ggsql-interactive=\"true\" data-ggsql-page-size=\"{}\"",
+                self.page_size
+            ));
+        }
         // Opt out of Quarto's HTML table processing (the Bootstrap
         // `.table`/`.table-striped` classes it adds to a raw <table>):
         // `data-quarto-disable-processing` has to be `"true"` — "false"
@@ -160,9 +207,51 @@ impl Writer for HtmlWriter {
         }
 
         html.push_str("</table>");
+        if interactive {
+            html.push_str("\n<script>\n");
+            html.push_str(TABLE_CONTROLLER_JS);
+            html.push_str("</script>");
+        }
 
         Ok(html)
     }
+}
+
+/// Whether the client-side table controller can operate on `layout`: a plain
+/// data table with single-column cells, no spanners, summaries or facet group
+/// rows. Title/subtitle/caption cells may still span the full width.
+fn supports_interactive_table(layout: &TableLayout) -> bool {
+    let is_decoration = |kind: TableCellKind| {
+        matches!(
+            kind,
+            TableCellKind::Title | TableCellKind::Subtitle | TableCellKind::Caption
+        )
+    };
+    if layout.cells().iter().any(|cell| {
+        matches!(
+            cell.kind,
+            TableCellKind::Spanner
+                | TableCellKind::SummaryValue
+                | TableCellKind::SummaryLabel
+                | TableCellKind::GroupHeading
+                | TableCellKind::Filler
+        ) || (!is_decoration(cell.kind) && (cell.width() != 1 || cell.height() != 1))
+    }) {
+        return false;
+    }
+    layout.rows().iter().all(|row| {
+        row.group.is_empty()
+            && !row.classes.iter().any(|class| {
+                matches!(
+                    class,
+                    TableClass::SummaryRow
+                        | TableClass::GroupSummary
+                        | TableClass::GrandSummary
+                        | TableClass::GroupHeadingRow
+                        | TableClass::RowGroupFirst
+                )
+            })
+    })
 }
 
 /// Whether two consecutive body rows share a `<tbody>` — the `chunk_by`
@@ -730,6 +819,115 @@ mod render_tests {
     }
 
     #[test]
+    fn from_options_defaults_interactive_controls_to_off() {
+        let writer = HtmlWriter::from_options(&WriterOptions::new()).unwrap();
+        assert!(!writer.interactive);
+        assert_eq!(writer.page_size, 20);
+    }
+
+    #[test]
+    fn from_options_accepts_interactive_and_page_size() {
+        let writer = HtmlWriter::from_options(
+            &WriterOptions::parse(["interactive=yes", "page-size=50"]).unwrap(),
+        )
+        .unwrap();
+        assert!(writer.interactive);
+        assert_eq!(writer.page_size, 50);
+        let err = HtmlWriter::from_options(&WriterOptions::parse(["page_size=30"]).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("'20'") && err.contains("'50'") && err.contains("'100'"),
+            "{err}"
+        );
+        let err = HtmlWriter::from_options(&WriterOptions::parse(["interactive=maybe"]).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("expects true or false"), "{err}");
+    }
+
+    fn simple_table_layout() -> TableLayout {
+        let cells = vec![
+            TableCell::new_column_label(0, "id".to_string()),
+            TableCell::new_column_label(1, "name".to_string()),
+            TableCell::new_body(1, 0, "1".to_string()),
+            TableCell::new_body(1, 1, "a".to_string()),
+            TableCell::new_body(2, 0, "2".to_string()),
+            TableCell::new_body(2, 1, "b".to_string()),
+        ];
+        let rows = vec![
+            TableRow {
+                classes: vec![TableClass::ColHeadingRow],
+                ..TableRow::header()
+            },
+            TableRow::body(),
+            TableRow::body(),
+        ];
+        layout(cells, rows)
+    }
+
+    #[test]
+    fn static_tables_are_unchanged_by_default() {
+        let html = HtmlWriter::new()
+            .write_table(&simple_table_layout())
+            .unwrap();
+        assert!(!html.contains("data-ggsql-interactive"), "{html}");
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(supports_interactive_table(&simple_table_layout()));
+    }
+
+    #[test]
+    fn interactive_option_marks_simple_tables_and_embeds_the_controller() {
+        let writer = HtmlWriter::from_options(
+            &WriterOptions::parse(["interactive=true", "page_size=100"]).unwrap(),
+        )
+        .unwrap();
+        let html = writer.write_table(&simple_table_layout()).unwrap();
+        assert!(html.contains("data-ggsql-interactive=\"true\""), "{html}");
+        assert!(html.contains("data-ggsql-page-size=\"100\""), "{html}");
+        assert!(html.contains("<script>"), "{html}");
+        assert!(html.contains("ggsql_table_controls"), "{html}");
+        assert!(
+            html.contains(TABLE_CONTROLLER_JS),
+            "controller asset missing"
+        );
+        assert!(html.ends_with("</script>"), "{html}");
+    }
+
+    #[test]
+    fn interactive_option_falls_back_for_spanners_and_summaries() {
+        assert!(supports_interactive_table(&simple_table_layout()));
+        let mut cells = vec![
+            TableCell::new_spanner(0, 0, 1, "group".to_string()),
+            TableCell::new_body(1, 0, "1".to_string()),
+            TableCell::new_body(1, 1, "a".to_string()),
+        ];
+        let rows = vec![TableRow::header(), TableRow::body()];
+        let spanned = layout(cells.clone(), rows.clone());
+        assert!(!supports_interactive_table(&spanned));
+        let writer =
+            HtmlWriter::from_options(&WriterOptions::parse(["interactive=on"]).unwrap()).unwrap();
+        let html = writer.write_table(&spanned).unwrap();
+        assert!(!html.contains("data-ggsql-interactive"), "{html}");
+        assert!(!html.contains("<script>"), "{html}");
+
+        // A summary row is excluded even without spanning cells.
+        cells = vec![
+            TableCell::new_column_label(0, "id".to_string()),
+            TableCell::new_summary_value(1, 0, "mean".to_string()),
+        ];
+        let rows = vec![
+            TableRow {
+                classes: vec![TableClass::ColHeadingRow],
+                ..TableRow::header()
+            },
+            TableRow::summary(vec![0]),
+        ];
+        let summary = layout(cells, rows);
+        assert!(!supports_interactive_table(&summary));
+    }
+
+    #[test]
     fn render_row_returns_empty_string_for_no_slots() {
         assert_eq!(render_row(&[], &TableRow::body(), CssMode::Inline), "");
     }
@@ -952,6 +1150,7 @@ mod render_tests {
 
         let html = HtmlWriter {
             css_mode: CssMode::Inline,
+            ..HtmlWriter::new()
         }
         .write_table(&layout(cells, rows))
         .unwrap();
@@ -1007,6 +1206,7 @@ mod render_tests {
 
         let html = HtmlWriter {
             css_mode: CssMode::Inline,
+            ..HtmlWriter::new()
         }
         .write_table(&layout(cells, rows))
         .unwrap();
@@ -1051,6 +1251,7 @@ mod render_tests {
 
         let html = HtmlWriter {
             css_mode: CssMode::Inline,
+            ..HtmlWriter::new()
         }
         .write_table(&layout(cells, rows))
         .unwrap();
@@ -1084,6 +1285,7 @@ mod render_tests {
 
         let html = HtmlWriter {
             css_mode: CssMode::Inline,
+            ..HtmlWriter::new()
         }
         .write_table(&layout(cells, rows))
         .unwrap();
@@ -1145,6 +1347,7 @@ mod render_tests {
 
         let html = HtmlWriter {
             css_mode: CssMode::Inline,
+            ..HtmlWriter::new()
         }
         .write_table(&layout(cells, rows))
         .unwrap();
