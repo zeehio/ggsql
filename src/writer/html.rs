@@ -1526,3 +1526,54 @@ mod tests {
         assert!(writer.render(&spec).is_err());
     }
 }
+
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
+mod sqlite_interactive_tests {
+    use super::*;
+    use crate::reader::{Reader, SqliteReader};
+    use crate::writer::WriterOptions;
+
+    fn spec_for(reader: &SqliteReader, query: &str) -> crate::reader::ResolvedSpec {
+        reader.execute(query).unwrap()
+    }
+
+    #[test]
+    fn interactive_html_table_renders_from_tabulate_query() {
+        let reader = SqliteReader::new().unwrap();
+        reader
+            .execute_sql(
+                "CREATE TABLE penguins (species TEXT, bill_length_mm REAL, body_mass_g INTEGER); \
+                 INSERT INTO penguins VALUES ('Adelie', 39.1, 3750), ('Gentoo', 47.6, 5200);",
+            )
+            .unwrap();
+        let spec = spec_for(
+            &reader,
+            r#"TABULATE species AS "Species", bill_length_mm, body_mass_g FROM penguins"#,
+        );
+
+        let writer = HtmlWriter::from_options(
+            &WriterOptions::parse(["css_mode=class", "interactive=true", "page_size=50"]).unwrap(),
+        )
+        .unwrap();
+        let html = writer.render(&spec).unwrap();
+        assert!(html.contains("class=\"ggsql_table\""), "{html}");
+        assert!(html.contains("data-ggsql-interactive=\"true\""), "{html}");
+        assert!(html.contains("data-ggsql-page-size=\"50\""), "{html}");
+        assert!(html.contains("<script>"), "{html}");
+        assert!(html.contains("ggsql_table_controls"), "{html}");
+        assert!(html.contains(">Species</th>"), "{html}");
+        assert!(html.contains(">Adelie</td>"), "{html}");
+
+        let static_writer = HtmlWriter::from_options(
+            &WriterOptions::parse(["css_mode=class", "page_size=50"]).unwrap(),
+        )
+        .unwrap();
+        let static_html = static_writer.render(&spec).unwrap();
+        assert!(
+            !static_html.contains("data-ggsql-interactive"),
+            "{static_html}"
+        );
+        assert!(!static_html.contains("<script>"), "{static_html}");
+    }
+}
